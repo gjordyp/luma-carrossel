@@ -1,5 +1,6 @@
 //! Remote-first Liquid Glass surfaces in a logical 1920×1080 layout.
 use crate::{
+    carousel,
     i18n::Language,
     model::{
         App, BACKGROUNDS, HOME_GRID_CELLS, HOME_GRID_COLUMNS, HOME_GRID_ROWS, HomeWidget, Input,
@@ -954,7 +955,9 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         .iter()
         .filter(|input| state.preferences.input_visible(input))
         .collect();
-    let available = 1836. - clock_width - 32. - 84.;
+    let panels = state.tv_panels();
+    let panels_width = panels as f32 * 76.;
+    let available = 1836. - clock_width - panels_width - 32. - 84.;
     let max_width = ((available - inputs.len().saturating_sub(1) as f32 * 10.)
         / inputs.len().max(1) as f32)
         .min(240.);
@@ -1003,6 +1006,36 @@ fn header(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) 
         }
         out.control(target, rect, false);
         x += width + 10.;
+    }
+    let left = 1836. - clock_width - panels_width;
+    for (index, panel) in crate::state::TV_PANELS.iter().take(panels).enumerate() {
+        let target = Target::TvPanel(index);
+        let rect = Rect::new(left + index as f32 * 76., 48., 64., 64.);
+        let focused = state.focus == target;
+        if focused {
+            out.shape(rect, 32., c(0xe5ebf0, 1.));
+            let label = if language == Language::Pt {
+                panel.label.0
+            } else {
+                panel.label.1
+            };
+            out.text(
+                label,
+                Rect::new(rect.x - 88., 122., 240., 28.),
+                text(20.8, 550, -0.02),
+                WHITE,
+                true,
+            );
+        } else {
+            out.glass(rect, 32.);
+        }
+        out.icon(
+            assets,
+            panel.icon,
+            Rect::new(rect.x + 18., rect.y + 18., 28., 28.),
+            if focused { c(0x242424, 1.) } else { WHITE },
+        );
+        out.control(target, rect, false);
     }
     let (target, rect, label) = (
         Target::SettingsMenu,
@@ -1229,6 +1262,40 @@ pub fn options_menu_draws(state: &State, assets: &Assets) -> Vec<Draw> {
 }
 
 /// Returns whether the card is focused (see batch_cards).
+fn move_indicator(out: &mut Scene, assets: &Assets, rect: Rect) {
+    let indicator = Rect::new(
+        rect.x + rect.w / 2. - 37.6,
+        rect.y + rect.h - 33.6,
+        75.2,
+        24.,
+    );
+    out.shape(indicator, 16., c(0x101318, 0.79));
+    let arrow_size = 16.;
+    let arrow_padding = 14.;
+    out.icon(
+        assets,
+        "left",
+        Rect::new(
+            indicator.x + arrow_padding,
+            indicator.y + (indicator.h - arrow_size) / 2.,
+            arrow_size,
+            arrow_size,
+        ),
+        c(0xededed, 1.),
+    );
+    out.icon(
+        assets,
+        "arrow",
+        Rect::new(
+            indicator.x + indicator.w - arrow_padding - arrow_size,
+            indicator.y + (indicator.h - arrow_size) / 2.,
+            arrow_size,
+            arrow_size,
+        ),
+        c(0xededed, 1.),
+    );
+}
+
 fn tile(
     out: &mut Scene,
     state: &State,
@@ -1282,37 +1349,7 @@ fn tile(
         favorite_badge(out, assets, rect, favorite_color);
     }
     if state.moving.as_ref() == Some(&app.id) {
-        let indicator = Rect::new(
-            rect.x + rect.w / 2. - 37.6,
-            rect.y + rect.h - 33.6,
-            75.2,
-            24.,
-        );
-        out.shape(indicator, 16., c(0x101318, 0.79));
-        let arrow_size = 16.;
-        let arrow_padding = 14.;
-        out.icon(
-            assets,
-            "left",
-            Rect::new(
-                indicator.x + arrow_padding,
-                indicator.y + (indicator.h - arrow_size) / 2.,
-                arrow_size,
-                arrow_size,
-            ),
-            c(0xededed, 1.),
-        );
-        out.icon(
-            assets,
-            "arrow",
-            Rect::new(
-                indicator.x + indicator.w - arrow_padding - arrow_size,
-                indicator.y + (indicator.h - arrow_size) / 2.,
-                arrow_size,
-                arrow_size,
-            ),
-            c(0xededed, 1.),
-        );
+        move_indicator(out, assets, rect);
     }
     if focused {
         out.ring(rect, APP_CARD_RADIUS);
@@ -1611,7 +1648,8 @@ fn brand_mark(out: &mut Scene, assets: &Assets, app: &App, rect: Rect, language:
 
 fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     home_widgets(out, state, assets, now);
-    let peek = state.preferences.app_drawer_style == crate::model::AppDrawerStyle::Tvos;
+    let peek = state.preferences.app_drawer_style == crate::model::AppDrawerStyle::Tvos
+        && !state.preferences.home_carousel;
     if peek || state.drawer_visibility > 0. {
         let controls = out.controls.len();
         let start = out.draw.len();
@@ -1622,7 +1660,98 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
         // The Home peek is decorative, including while the drawer settles closed.
         out.controls.truncate(controls);
     }
-    favorites_dock(out, state, assets);
+    apps_row(out, state, assets);
+}
+
+/// The favorites dock, or the carousel that turns into it as the drawer opens.
+fn apps_row(out: &mut Scene, state: &State, assets: &Assets) {
+    let visible = state.inventory.apps.iter();
+    let any = visible
+        .filter(|app| !state.preferences.hidden.contains(&app.id))
+        .count()
+        > 0;
+    if !state.preferences.home_carousel || !any {
+        return favorites_dock(out, state, assets);
+    }
+    let progress = state.drawer_progress();
+    if progress < 1. {
+        let (draws, controls) = (out.draw.len(), out.controls.len());
+        app_carousel(out, state, assets);
+        if progress > 0. {
+            out.fade(draws, (1. - 4. * progress).max(0.), 1.);
+        }
+        if state.page != Page::Home {
+            out.controls.truncate(controls);
+        }
+    }
+    if progress > 0. {
+        let (draws, controls) = (out.draw.len(), out.controls.len());
+        favorites_dock(out, state, assets);
+        if progress < 1. {
+            out.fade(draws, (2. * progress - 1.).max(0.), 1.);
+        }
+        if state.page == Page::Home {
+            out.controls.truncate(controls);
+        }
+    }
+}
+
+fn app_carousel(out: &mut Scene, state: &State, assets: &Assets) {
+    let apps = state.carousel_apps();
+    let front = state.carousel_index(&apps);
+    out.draw.push(Draw::Clip(None));
+    for card in carousel::cards(apps.len(), state.carousel_position) {
+        let app = apps[card.index];
+        let target = Target::App(app.id.clone());
+        let radius = APP_CARD_RADIUS * card.rect.w / HOME_TILE_WIDTH;
+        let start = out.draw.len();
+        // A soft shadow needs its own texture for every size, and these sizes change each frame.
+        out.shape(card.rect.inset(-4.), radius + 4., c(0, 0.35));
+        app_face_inset(
+            out,
+            assets,
+            app,
+            card.rect,
+            state.preferences.language,
+            radius,
+            card.visible,
+        );
+        if card.index == front {
+            if state.moving.as_ref() == Some(&app.id) {
+                move_indicator(out, assets, card.rect);
+            }
+            if state.focus == target {
+                out.ring(card.rect, radius);
+            }
+        }
+        let pressed = card.index == front && state.pressed.as_ref() == Some(&target);
+        let brightness = card.brightness * if pressed { 0.85 } else { 1. };
+        if card.alpha < 1. || brightness < 1. {
+            out.fade(start, card.alpha, brightness);
+        }
+        out.control(
+            target,
+            if card.index == front {
+                card.rect
+            } else {
+                card.visible
+            },
+            true,
+        );
+    }
+    out.text(
+        &apps[front].title,
+        Rect::new(
+            360.,
+            carousel::MID + carousel::FRONT_HEIGHT / 2. + 34.,
+            1200.,
+            48.,
+        ),
+        text(38., 600, -0.02),
+        WHITE,
+        true,
+    );
+    out.draw.push(Draw::Clip(Some(state.content_viewport())));
 }
 
 fn home_grid_cell_rect(position: WidgetPosition) -> Rect {
@@ -1773,7 +1902,7 @@ fn library(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime)
         out.fade(start, state.drawer_content_alpha(), 1.);
     }
     // The scrolling grid continues underneath the floating glass and pinned cards.
-    favorites_dock(out, state, assets);
+    apps_row(out, state, assets);
 }
 
 fn library_grid(out: &mut Scene, state: &State, assets: &Assets) {

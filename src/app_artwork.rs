@@ -143,7 +143,12 @@ impl Source {
                 p.components().all(|c| !matches!(c, Component::ParentDir))
                     && ROOTS.iter().any(|root| p.parent() == Some(Path::new(root)))
             }),
-            large_icon: text("largeIcon").map(str::to_owned),
+            // The carousel's front card needs the sharper icon. A missing file falls back
+            // to the manifest's largeIcon; "$" names are system resources, not paths.
+            large_icon: text("extraLargeIcon")
+                .filter(|icon| !icon.starts_with('$'))
+                .or_else(|| text("largeIcon"))
+                .map(str::to_owned),
             icon: text("icon").map(str::to_owned),
             version: text("version").map(str::to_owned),
         }

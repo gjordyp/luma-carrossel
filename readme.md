@@ -1,3 +1,13 @@
+> **Luma com carrossel.** Versão modificada do [Luma](https://github.com/ecklf/lg-luma), criado por [ecklf](https://github.com/ecklf) (licença MIT). Este projeto não é o oficial.
+>
+> **O que muda aqui:** a tela inicial ganha um carrossel com todos os apps, os mais usados primeiro, e botões de ajustes. Seta pra baixo abre a grade e pra cima volta. O código novo está em `src/carousel.rs`.
+>
+> **Antes de testar:** só funciona em TV LG com root (destravada), o que tem risco e pode afetar a garantia. Foi testado em uma TV só, uma NanoCell de 2020. Não tem pacote pronto: é preciso compilar ([development.md](development.md)). O botão de atualizar dentro do app instala o Luma original por cima deste.
+>
+> Problema no carrossel: abra uma issue aqui, não no projeto original.
+>
+> **English:** Unofficial modified version of [ecklf/lg-luma](https://github.com/ecklf/lg-luma) (MIT) that adds a Home carousel with every app, most used first, plus settings buttons. Tested on a single rooted 2020 LG NanoCell. No prebuilt package; the in-app updater replaces it with the original Luma. The original README follows.
+
 # Luma
 
 A native launcher for rooted LG webOS TVs, inspired by Apple TV.

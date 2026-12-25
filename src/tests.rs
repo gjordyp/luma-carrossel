@@ -40,6 +40,8 @@ mod control_center_tests;
 
 #[path = "app-sorting-tests.rs"]
 mod app_sorting_tests;
+#[path = "carousel-tests.rs"]
+mod carousel_tests;
 
 #[path = "app-drawer-tests.rs"]
 mod app_drawer_tests;

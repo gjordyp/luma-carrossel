@@ -554,6 +554,12 @@ impl Platform {
                                 Err("Scroll preview cards cannot be launched".into())
                             } else if id.starts_with("luma.usb.") {
                                 usb::launch(&id)
+                            } else if let Some((app, panel)) = crate::state::tv_panel_launch(&id) {
+                                call(
+                                    "luna://com.webos.applicationManager/launch",
+                                    json!({"id": app, "params": {"target": panel}}),
+                                )
+                                .map(|_| ())
                             } else if !valid_app_id(&id) {
                                 Err("Invalid application identifier".into())
                             } else {

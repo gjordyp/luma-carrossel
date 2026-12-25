@@ -503,6 +503,10 @@ pub struct ShortcutPlacement {
     position: WidgetPosition,
 }
 
+fn enabled() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -563,6 +567,12 @@ pub struct Preferences {
     #[serde(rename = "hour_24", skip_serializing)]
     pub legacy_hour_24: Option<bool>,
     pub reduced_motion: bool,
+    /// Home shows every app in a carousel. On for any saved preferences without the key.
+    #[serde(default = "enabled")]
+    pub home_carousel: bool,
+    /// Home shows one button per LG screen beside the clock.
+    #[serde(default = "enabled")]
+    pub home_shortcuts: bool,
     pub switcher_style: SwitcherStyle,
     pub switcher_clock: bool,
     pub ui_sounds: bool,
@@ -649,6 +659,8 @@ impl Default for Preferences {
             clock_hour_24: None,
             legacy_hour_24: None,
             reduced_motion: false,
+            home_carousel: false,
+            home_shortcuts: false,
             switcher_style: SwitcherStyle::default(),
             switcher_clock: false,
             ui_sounds: false,

@@ -8,6 +8,7 @@ mod button_mapper;
 mod app_subscription;
 mod branding;
 mod bundle;
+mod carousel;
 mod companion;
 mod damage;
 mod diagnostics;
@@ -2682,6 +2683,13 @@ fn run() -> Result<(), String> {
                     mouse_btn, x, y, ..
                 } => {
                     if let Some(target) = hit(&scene.controls, &window, x, y, &state)
+                        && state.moving.is_none()
+                        && state.carousel_select(&target)
+                    {
+                        // A card behind the front one comes forward; only the front one launches.
+                        cue = Some(Cue::Navigate);
+                        press = None;
+                    } else if let Some(target) = hit(&scene.controls, &window, x, y, &state)
                         && state.moving.is_none()
                     {
                         if matches!(

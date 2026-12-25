@@ -99,6 +99,50 @@ pub enum Page {
     Settings,
 }
 
+/// One LG screen opened straight from the Home header.
+pub struct TvPanel {
+    pub icon: &'static str,
+    pub label: (&'static str, &'static str),
+    /// Application identifier, optionally followed by `#` and the LG settings target.
+    pub launch: &'static str,
+}
+
+pub const TV_PANELS: [TvPanel; 5] = [
+    TvPanel {
+        icon: "wifi",
+        label: ("Rede", "Network"),
+        launch: "com.palm.app.settings#network",
+    },
+    TvPanel {
+        icon: "link",
+        label: ("Dispositivos", "Devices"),
+        launch: "com.webos.app.homeconnect",
+    },
+    TvPanel {
+        icon: "picture",
+        label: ("Imagem", "Picture"),
+        launch: "com.palm.app.settings#picture",
+    },
+    TvPanel {
+        icon: "volume",
+        label: ("Som", "Sound"),
+        launch: "com.palm.app.settings#sound",
+    },
+    TvPanel {
+        icon: "settings",
+        label: ("Ajustes", "Settings"),
+        launch: "com.palm.app.settings#general",
+    },
+];
+
+/// Splits a [`TV_PANELS`] launch into the LG settings app and its screen.
+pub fn tv_panel_launch(id: &str) -> Option<(&str, &str)> {
+    TV_PANELS
+        .iter()
+        .find(|panel| panel.launch == id)
+        .and_then(|panel| panel.launch.split_once('#'))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Target {
     MarketSymbol(HomeWidget),
@@ -111,6 +155,8 @@ pub enum Target {
     SettingsMenu,
     LumaSettings,
     TvSettings,
+    /// A labelled Home button that opens one LG screen directly.
+    TvPanel(usize),
     PairingShortcut,
     GuestWifiShortcut,
     GuestWifiSettings,
@@ -438,6 +484,8 @@ pub struct State {
     pub subpage: Option<Subpage>,
     pub scroll: f32,
     pub home_scroll: f32,
+    pub carousel_position: f32,
+    pub carousel_app: Option<String>,
     pub drawer_visibility: f32,
     drawer_updated: Instant,
     input_status_visibility: std::collections::BTreeMap<String, f32>,
@@ -524,6 +572,8 @@ impl State {
             subpage: None,
             scroll: 0.,
             home_scroll: 0.,
+            carousel_position: 0.,
+            carousel_app: None,
             drawer_visibility: 0.,
             drawer_updated: Instant::now(),
             input_status_visibility: std::collections::BTreeMap::new(),
@@ -722,6 +772,7 @@ impl State {
             .min(0.05);
         self.drawer_updated = now;
         self.animate_input_status(dt);
+        self.animate_carousel(dt);
         if self.drawer_visibility != goal {
             self.drawer_visibility = if self.preferences.reduced_motion {
                 goal
@@ -828,6 +879,7 @@ impl State {
 
     pub fn animating(&self) -> bool {
         (self.drawer_visibility != if self.page == Page::Apps { 1. } else { 0. })
+            || self.carousel_moving()
             || (!self.preferences.reduced_motion
                 && self.input_status_visibility.iter().any(|(id, value)| {
                     *value != if self.input_status_active(id) { 1. } else { 0. }
@@ -922,6 +974,9 @@ impl State {
     }
 
     pub fn apps(&self) -> Vec<&App> {
+        if self.carousel() {
+            return self.carousel_apps();
+        }
         if self.page == Page::Home {
             return self.dock_apps();
         }
@@ -969,6 +1024,116 @@ impl State {
             (rank, self.preferences.app_sort_key(app))
         });
         apps
+    }
+
+    /// Whether Home is showing the carousel instead of the favorites dock.
+    pub fn carousel(&self) -> bool {
+        self.page == Page::Home && self.preferences.home_carousel
+    }
+
+    /// Chosen favorites first, then every other visible app by use.
+    pub fn carousel_apps(&self) -> Vec<&App> {
+        let chosen = self.preferences.favorites.as_deref().unwrap_or_default();
+        let defaults = self.preferences.favorites(&self.inventory.apps);
+        let rank = |ids: &[String], app: &App| {
+            ids.iter()
+                .position(|id| id == &app.id)
+                .unwrap_or(usize::MAX)
+        };
+        let mut apps: Vec<_> = self
+            .inventory
+            .apps
+            .iter()
+            .filter(|app| !self.preferences.hidden.contains(&app.id))
+            .collect();
+        apps.sort_by_cached_key(|app| {
+            let launches = self.preferences.app_launch_counts.get(&app.id).copied();
+            (
+                rank(chosen, app),
+                std::cmp::Reverse(launches.unwrap_or(0)),
+                rank(&defaults, app),
+                app.title.to_lowercase(),
+                &app.id,
+            )
+        });
+        apps
+    }
+
+    /// The front app: the focused one, or the last focused while the header has focus.
+    pub fn carousel_index(&self, apps: &[&App]) -> usize {
+        let id = match &self.focus {
+            Target::App(id) if self.page == Page::Home => Some(id),
+            _ => self.carousel_app.as_ref(),
+        };
+        id.and_then(|id| apps.iter().position(|app| &app.id == id))
+            .unwrap_or(0)
+    }
+
+    fn animate_carousel(&mut self, dt: f32) {
+        if !self.carousel() {
+            return;
+        }
+        if let Target::App(id) = &self.focus
+            && self.carousel_app.as_ref() != Some(id)
+        {
+            self.carousel_app = Some(id.clone());
+        }
+        let (index, count) = {
+            let apps = self.carousel_apps();
+            (self.carousel_index(&apps), apps.len())
+        };
+        let next = if self.preferences.reduced_motion {
+            index as f32
+        } else {
+            crate::carousel::advance(self.carousel_position, index, count, dt)
+        };
+        if next != self.carousel_position {
+            self.carousel_position = next;
+            self.dirty = true;
+        }
+    }
+
+    fn carousel_moving(&self) -> bool {
+        self.carousel()
+            && self.carousel_index(&self.carousel_apps()) as f32 != self.carousel_position
+    }
+
+    fn carousel_step(&mut self, forward: bool) -> bool {
+        let next = {
+            let apps = self.carousel_apps();
+            let index = self.carousel_index(&apps);
+            let next = crate::carousel::step(index, forward, apps.len());
+            (next != index).then(|| apps[next].id.clone())
+        };
+        let Some(id) = next else { return false };
+        self.carousel_app = Some(id.clone());
+        self.focus = Target::App(id);
+        self.dirty = true;
+        true
+    }
+
+    /// Whether `target` is a card behind the front one.
+    fn carousel_side(&self, target: &Target) -> bool {
+        let Target::App(id) = target else {
+            return false;
+        };
+        self.carousel() && self.overlay.is_none() && {
+            let apps = self.carousel_apps();
+            apps.get(self.carousel_index(&apps))
+                .is_none_or(|app| &app.id != id)
+        }
+    }
+
+    /// Brings a clicked side card to the front.
+    pub fn carousel_select(&mut self, target: &Target) -> bool {
+        let side = self.carousel_side(target);
+        if side {
+            self.pointer = true;
+            self.hover = None;
+            self.focus = target.clone();
+            self.dirty = true;
+        }
+        side
     }
 
     pub fn favorite_apps(&self) -> Vec<&App> {
@@ -1030,6 +1195,9 @@ impl State {
 
     /// The favourites' glass card: their tiles scroll, draw and take pointer input only inside it.
     pub fn favorites_viewport(&self) -> Rect {
+        if self.carousel() {
+            return Rect::new(0., 0., 1920., 1080.);
+        }
         // dock_apps backfills from all visible apps. For pointer/wheel events we
         // only need the number of occupied slots, not their sorted order.
         let slots = self
@@ -1190,7 +1358,9 @@ impl State {
             });
         let favorites = (self.page == Page::Home || self.page == Page::Apps)
             && (x != 0. || (over_favorites && self.dock_apps().len() > HOME_DOCK_SLOTS));
-        if favorites {
+        if self.carousel() && (x != 0. || over_favorites) {
+            self.carousel_step(if x != 0. { x > 0. } else { y < 0. });
+        } else if favorites {
             self.scroll_favorites((if x != 0. { x } else { -y }) * HOME_TILE_PITCH);
         } else if self.page == Page::Home {
             if y < 0.
@@ -1370,6 +1540,10 @@ impl State {
 
     pub fn first_content(&self) -> Target {
         match self.page {
+            Page::Home if self.carousel() && !self.apps().is_empty() => {
+                let apps = self.carousel_apps();
+                Target::App(apps[self.carousel_index(&apps)].id.clone())
+            }
             Page::Home => self
                 .apps()
                 .get(((self.home_scroll - 0.01).max(0.) / HOME_TILE_PITCH).ceil() as usize)
@@ -1415,9 +1589,18 @@ impl State {
             .inputs
             .iter()
             .find(|input| self.preferences.input_visible(input))
-            .map_or(Target::SettingsMenu, |input| {
-                Target::Input(input.id.clone())
-            })
+            .map(|input| Target::Input(input.id.clone()))
+            .or_else(|| self.tv_panels().checked_sub(1).map(Target::TvPanel))
+            .unwrap_or(Target::SettingsMenu)
+    }
+
+    /// How many LG screen buttons the header shows beside the clock.
+    pub fn tv_panels(&self) -> usize {
+        if self.page == Page::Home && self.subpage.is_none() && self.preferences.home_shortcuts {
+            TV_PANELS.len()
+        } else {
+            0
+        }
     }
 
     pub fn focus(&mut self, target: Target, controls: &[Control]) {
@@ -1451,7 +1634,7 @@ impl State {
         let previous = self.scroll;
         let previous_home = self.home_scroll;
         if let Some(control) = controls.iter().find(|c| c.target == self.focus) {
-            if (self.page == Page::Home && matches!(self.focus, Target::App(_)))
+            if (self.page == Page::Home && !self.carousel() && matches!(self.focus, Target::App(_)))
                 || matches!(self.focus, Target::DockApp(_))
             {
                 // Scroll offsets are measured from the logical start of the strip.
@@ -1472,6 +1655,7 @@ impl State {
                     | Target::InputsMenu
                     | Target::Input(_)
                     | Target::SettingsMenu
+                    | Target::TvPanel(_)
                     | Target::LumaSettings
                     | Target::Sidebar(_)
             ) {
@@ -1525,7 +1709,8 @@ impl State {
             self.dirty = true;
         }
         self.pointer = true;
-        if self.focus == target {
+        // Hovering must not move the carousel under the pointer.
+        if self.focus == target || self.carousel_side(&target) {
             return;
         }
         if let Target::Sidebar(section) = target {
@@ -2478,6 +2663,23 @@ impl State {
             return vec![];
         }
         if self.overlay.is_none() {
+            if self.carousel() && matches!(self.focus, Target::App(_)) {
+                match direction {
+                    Direction::Left | Direction::Right => {
+                        self.pointer = false;
+                        self.carousel_step(matches!(direction, Direction::Right));
+                        return vec![];
+                    }
+                    Direction::Down => {
+                        if !self.drawer_apps().is_empty() {
+                            self.open(1);
+                            self.focus = self.first_content();
+                        }
+                        return vec![];
+                    }
+                    Direction::Up => {}
+                }
+            }
             if self.page == Page::Home && self.navigate_home_widgets(screen_direction, controls) {
                 return vec![];
             }
@@ -2514,7 +2716,7 @@ impl State {
             }
             if matches!(
                 self.focus,
-                Target::Input(_) | Target::InputsMenu | Target::SettingsMenu
+                Target::Input(_) | Target::InputsMenu | Target::SettingsMenu | Target::TvPanel(_)
             ) {
                 let mut targets: Vec<_> = self
                     .inventory
@@ -2523,6 +2725,7 @@ impl State {
                     .filter(|input| self.preferences.input_visible(input))
                     .map(|input| Target::Input(input.id.clone()))
                     .collect();
+                targets.extend((0..self.tv_panels()).map(Target::TvPanel));
                 targets.push(Target::SettingsMenu);
                 let index = targets
                     .iter()
@@ -3087,7 +3290,11 @@ impl State {
                             // Reaching the favorites row returns to Home immediately,
                             // preserving the selected column instead of requiring another Up.
                             self.open(0);
-                            Some(target)
+                            Some(if self.carousel() {
+                                self.first_content()
+                            } else {
+                                target
+                            })
                         }
                         Direction::Up => Some(Target::App(apps[index - APPS_COLUMNS].id.clone())),
                         Direction::Down
@@ -3212,6 +3419,7 @@ impl State {
         let next = controls
             .iter()
             .filter(|candidate| candidate.target != self.focus)
+            .filter(|candidate| !self.carousel_side(&candidate.target))
             .filter(|candidate| {
                 self.page != Page::Home
                     || !matches!(candidate.target, Target::App(_))
@@ -3290,7 +3498,10 @@ impl State {
                 (&self.focus, direction),
                 (Target::App(_), Direction::Up)
                     | (
-                        Target::Input(_) | Target::InputsMenu | Target::SettingsMenu,
+                        Target::Input(_)
+                            | Target::InputsMenu
+                            | Target::SettingsMenu
+                            | Target::TvPanel(_),
                         Direction::Down
                     )
             )
@@ -4636,6 +4847,11 @@ impl State {
             }
             Target::WebAccessDevice(id) => self.forget_web_devices.push(Some(id)),
             Target::WebAccessRevokeAll => self.forget_web_devices.push(None),
+            Target::TvPanel(index) if !self.launching => {
+                if let Some(panel) = TV_PANELS.get(index) {
+                    return vec![Effect::Launch(panel.launch.into())];
+                }
+            }
             Target::TvSettings => {
                 if matches!(self.overlay, Some(Overlay::Settings)) {
                     self.back();
